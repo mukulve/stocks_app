@@ -1,8 +1,8 @@
-use chrono::{DateTime, Utc};
-use serde::Deserialize;
-use tokio::runtime::Runtime;
-use yfinance_rs::{Decimal, Interval, NonNegativeDecimal, Profile, Range, Ticker, YfClient};
+use chrono::{DateTime, TimeZone, Utc};
 use egui_charts::model::{Bar, BarData};
+use serde::Deserialize;
+
+use crate::net;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum HistoryPreset {
@@ -17,16 +17,16 @@ pub enum HistoryPreset {
 }
 
 impl HistoryPreset {
-    pub fn settings(self) -> (Range, Interval) {
+    pub fn settings(self) -> (&'static str, &'static str) {
         match self {
-            Self::OneDay5Min => (Range::D1, Interval::I5m),
-            Self::FiveDays15Min => (Range::D5, Interval::I15m),
-            Self::OneMonthDaily => (Range::M1, Interval::D1),
-            Self::ThreeMonthsDaily => (Range::M3, Interval::D1),
-            Self::SixMonthsDaily => (Range::M6, Interval::D1),
-            Self::OneYearDaily => (Range::Y1, Interval::D1),
-            Self::FiveYearsWeekly => (Range::Y5, Interval::W1),
-            Self::MaxDaily => (Range::Max, Interval::D1),
+            Self::OneDay5Min => ("1d", "5m"),
+            Self::FiveDays15Min => ("5d", "15m"),
+            Self::OneMonthDaily => ("1mo", "1d"),
+            Self::ThreeMonthsDaily => ("3mo", "1d"),
+            Self::SixMonthsDaily => ("6mo", "1d"),
+            Self::OneYearDaily => ("1y", "1d"),
+            Self::FiveYearsWeekly => ("5y", "1wk"),
+            Self::MaxDaily => ("max", "1d"),
         }
     }
 
@@ -44,33 +44,28 @@ impl HistoryPreset {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Clone)]
 pub struct Stock_Info {
-    pub price: Decimal,
+    pub price: f64,
     pub historical: Vec<Stock_Historical>,
-    pub ticker: String
+    pub ticker: String,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Clone)]
 pub struct Stock_Historical {
-    time: DateTime<Utc>,
-    open: Decimal,
-    high: Decimal,
-    low: Decimal,
-    close: Decimal,
-    volume: NonNegativeDecimal,
+    pub time: DateTime<Utc>,
+    pub open: f64,
+    pub high: f64,
+    pub low: f64,
+    pub close: f64,
+    pub volume: f64,
 }
-
-// pub struct Stock_Dividends {
-//     price: Decimal,
-//     date: NonZeroI32
-// }
 
 impl Stock_Info {
     pub fn new() -> Self {
         Self {
-            ticker: "".to_string(),
-            price: Decimal::ZERO,
+            ticker: String::new(),
+            price: 0.0,
             historical: Vec::new(),
         }
     }
@@ -79,19 +74,13 @@ impl Stock_Info {
         let mut data = BarData::new();
 
         for hist in &self.historical {
-            let close = hist.close.to_string().parse::<f64>().unwrap_or(0.0);
-            let high= hist.high.to_string().parse::<f64>().unwrap_or(0.0);
-            let low= hist.low.to_string().parse::<f64>().unwrap_or(0.0);
-            let open= hist.open.to_string().parse::<f64>().unwrap_or(0.0);
-            let volume = hist.volume.to_string().parse::<f64>().unwrap_or(0.0);
-
             let bar = Bar::new(
                 hist.time,
-                open, // Open
-                high, // High
-                low, // Low
-                close, // Close
-                volume,   // Volume
+                hist.open,
+                hist.high,
+                hist.low,
+                hist.close,
+                hist.volume,
             );
 
             data.push(bar);
@@ -101,126 +90,209 @@ impl Stock_Info {
     }
 }
 
+// --------------------------------------------------
+// Yahoo Finance API response structures
+// --------------------------------------------------
 
-pub fn get_comapny_from_ticker(ticker: &str) -> String {
-    let client = YfClient::default();
-    let ticker_yfinance = Ticker::new(&client, ticker);
+#[derive(Debug, Deserialize)]
+struct YahooChartResponse {
+    chart: YahooChart,
+}
 
-    let rt = Runtime::new().unwrap();
+#[derive(Debug, Deserialize)]
+struct YahooChart {
+    result: Option<Vec<YahooChartResult>>,
+    error: Option<YahooError>,
+}
 
-    let x = rt.block_on(async {
-        let info = ticker_yfinance.info().await;
-        info
-    });
+#[derive(Debug, Deserialize)]
+struct YahooError {
+    code: Option<String>,
+    description: Option<String>,
+}
 
-    let mut company_name = ticker.to_string();
+#[derive(Debug, Deserialize)]
+struct YahooChartResult {
+    timestamp: Option<Vec<i64>>,
+    meta: YahooMeta,
+    indicators: YahooIndicators,
+}
 
-    match x {
-        Ok(i) => {
-            company_name = match i.profile {
-                Some(Profile::Company(profile)) => profile.name,
-                Some(Profile::Fund(profile)) => profile.name,
-                None => ticker.to_string(),
-                Some(_) => ticker.to_string(),
-            };
-        }
-        Err(_) => {
-            ticker.to_string();
-        }
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct YahooMeta {
+    regular_market_price: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooIndicators {
+    quote: Vec<YahooQuote>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooQuote {
+    open: Option<Vec<Option<f64>>>,
+    high: Option<Vec<Option<f64>>>,
+    low: Option<Vec<Option<f64>>>,
+    close: Option<Vec<Option<f64>>>,
+    volume: Option<Vec<Option<f64>>>,
+}
+
+// Search response structures
+
+#[derive(Debug, Deserialize)]
+struct YahooSearchResponse {
+    quotes: Option<Vec<YahooSearchQuote>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct YahooSearchQuote {
+    #[serde(rename = "shortname")]
+    short_name: Option<String>,
+
+    longname: Option<String>,
+}
+
+// --------------------------------------------------
+// Company name
+// --------------------------------------------------
+
+pub async fn get_comapny_from_ticker(ticker: &str) -> String {
+    let Ok(client) = net::client() else {
+        return ticker.to_string();
+    };
+
+    let url = format!("{}/v1/finance/search", net::yahoo_base());
+
+    let response = match client.get(url).query(&[("q", ticker)]).send().await {
+        Ok(response) => response,
+        Err(_) => return ticker.to_string(),
+    };
+
+    let search = match response.json::<YahooSearchResponse>().await {
+        Ok(search) => search,
+        Err(_) => return ticker.to_string(),
+    };
+
+    search
+        .quotes
+        .and_then(|quotes| quotes.into_iter().next())
+        .and_then(|quote| {
+            quote.longname.or(quote.short_name)
+        })
+        .unwrap_or_else(|| ticker.to_string())
+}
+
+// --------------------------------------------------
+// Stock quote and historical data
+// --------------------------------------------------
+
+pub async fn get_stock_data(
+    symbol: &str,
+    preset: HistoryPreset,
+) -> Result<Stock_Info, String> {
+    let client = net::client()?;
+
+    let (range, interval) = preset.settings();
+
+    let url = format!(
+        "{}/v8/finance/chart/{}?range={}&interval={}",
+        net::yahoo_base(),
+        symbol,
+        range,
+        interval
+    );
+
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("Request failed: {}", e))?;
+
+    let response = response
+        .error_for_status()
+        .map_err(|e| format!("Yahoo HTTP error: {}", e))?;
+
+    let json: YahooChartResponse = response
+        .json()
+        .await
+        .map_err(|e| format!("Failed to parse Yahoo response: {}", e))?;
+
+    // Check for Yahoo API errors.
+    if let Some(error) = json.chart.error {
+        return Err(format!(
+            "{}: {}",
+            error.code.unwrap_or_default(),
+            error.description.unwrap_or_default()
+        ));
     }
 
-    company_name
-} 
+    let result = json
+        .chart
+        .result
+        .and_then(|mut results| results.pop())
+        .ok_or_else(|| "No stock data returned".to_string())?;
 
-pub fn get_stock_data(symbol: &str, preset: HistoryPreset,)  -> Result<Stock_Info, String> {
-    let rt = Runtime::new().unwrap();
+    let timestamps = result
+        .timestamp
+        .ok_or_else(|| "No historical timestamps returned".to_string())?;
 
-    let x = rt.block_on(async {
-        let mut info = Stock_Info::new();
-        let mut historical = Vec::new();
+    let quote = result
+        .indicators
+        .quote
+        .into_iter()
+        .next()
+        .ok_or_else(|| "No quote data returned".to_string())?;
 
-        let client = YfClient::default();
-        let ticker = Ticker::new(&client, symbol);
+    let opens = quote.open.unwrap_or_default();
+    let highs = quote.high.unwrap_or_default();
+    let lows = quote.low.unwrap_or_default();
+    let closes = quote.close.unwrap_or_default();
+    let volumes = quote.volume.unwrap_or_default();
 
-        // Latest quote
-        let quote = match  ticker.quote().await {
-            Ok(e) => e,
-            Err(_) => {
-                return Err("Failed To Get Quote")
-            }
+    let mut historical = Vec::new();
+
+    for (index, timestamp) in timestamps.iter().enumerate() {
+        // Yahoo can return null values for incomplete intervals.
+        let (Some(open), Some(high), Some(low), Some(close)) = (
+            opens.get(index).copied().flatten(),
+            highs.get(index).copied().flatten(),
+            lows.get(index).copied().flatten(),
+            closes.get(index).copied().flatten(),
+        ) else {
+            continue;
         };
 
-        let mut latest_price = Decimal::ZERO;
+        let time = Utc
+            .timestamp_opt(*timestamp, 0)
+            .single()
+            .ok_or_else(|| "Invalid timestamp returned by Yahoo".to_string())?;
 
-        if let Some(price) = quote.price.as_ref() {
-            latest_price = *price.as_decimal();
-        }
+        let volume = volumes
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or(0.0);
 
-        let (range, interval) = preset.settings();
-
-        // Historical data
-        let history = ticker
-            .history(Some(range), Some(interval), false)
-            .await
-            .unwrap();
-
-        for hist in history {
-            historical.push(Stock_Historical {
-                time:hist.ts,
-                open: *hist.ohlc.open.as_decimal(),
-                high: *hist.ohlc.high.as_decimal(),
-                close: *hist.ohlc.close.as_decimal(),
-                low: *hist.ohlc.low.as_decimal(),
-                volume: hist
-                    .volume
-                    .map(|volume| *volume.as_non_negative_decimal())
-                    .unwrap_or_else(|| NonNegativeDecimal::new(Decimal::ZERO).unwrap()),
-            });
-        }
-
-        info.historical = historical;
-        info.price = latest_price;
-        info.ticker = symbol.to_string();
-
-        // if let Some(last_bar) = history.last() {
-        //     println!(
-        //         "Last closing price: {} on {}",
-        //         last_bar.ohlc.close, last_bar.ts
-        //     );
-        // }
-
-        // // Recommendations
-        // let recs = ticker.recommendations().await.unwrap();
-
-        // if let Some(latest_rec) = recs.first() {
-        //     println!("Latest recommendation: {}", latest_rec.period);
-        // }
-
-        // Dividends
-        // let actions = ticker.actions(Some(Range::Max)).await.unwrap();
-
-        // let dividends = actions
-        //     .iter()
-        //     .filter(|action| matches!(action, Action::Dividend { .. }))
-        //     .collect::<Vec<_>>();
-
-        // println!("Dividends: {dividends:?}");
-
-        // // Earnings trend
-        // let trends = ticker.earnings_trend(None).await.unwrap();
-
-        // if let Some(latest) = trends.first() {
-        //     if let Some(avg) = latest.earnings_estimate.avg.as_ref() {
-        //         println!("Latest earnings estimate: {avg}");
-        //     }
-        // }
-
-        Ok(info)
-    });
-
-    if x.is_err() {
-        return Err(x.err().unwrap().to_string());
-    } else {
-        Ok(x.unwrap())
+        historical.push(Stock_Historical {
+            time,
+            open,
+            high,
+            low,
+            close,
+            volume,
+        });
     }
+
+    let latest_price = result
+        .meta
+        .regular_market_price
+        .or_else(|| historical.last().map(|hist| hist.close))
+        .unwrap_or(0.0);
+
+    Ok(Stock_Info {
+        ticker: symbol.to_string(),
+        price: latest_price,
+        historical,
+    })
 }

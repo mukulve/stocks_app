@@ -15,14 +15,11 @@ targets = ["x86_64-unknown-linux-gnu", "wasm32-unknown-unknown"]
 egui-charts = "=0.3.0-alpha.2"
 serde_json = "1"
 jiff = "1.1.1"
-reqwest = { version = "0.12", features = ["blocking", "json"] }
 egui = "0.37.0"
 serde_derive = "1.0.230"
 eframe = { version = "0.37.0", features = ["persistence"] }
 log = "0.4.27"
-yfinance-rs = "0.9.1"
 egui_extras = { version = "0.37", features = ["all_loaders"] }
-tokio = { version = "1", features = ["full"] }
 
 # You only need serde if you want app persistence:
 serde = { version = "1.0.219", features = ["derive"] }
@@ -31,11 +28,20 @@ chrono = "0.4.46"
 # native:
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = "0.11.8"
+tokio = { version = "1", features = ["full"] }
+yfinance-rs = "0.9.1"
+reqwest = { version = "0.12", features = ["blocking", "json"] }
 
 # web:
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4.50"
 web-sys = "0.3.70"              # to access the DOM (to hide the loading text)
+uuid = { version = "1.29.3", features = ["js"] }
+tokio = { version = "1", features = ["sync", "macros", "rt"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }
+getrandom_04 = { package = "getrandom", version = "0.4", features = ["wasm_js"] }
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+
 
 [profile.dev]
 debug = 0

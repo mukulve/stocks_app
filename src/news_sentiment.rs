@@ -1,9 +1,7 @@
-
 use serde::Deserialize;
 use serde_json::json;
-use std::time::Duration;
 
-use crate::{news::Article, yahoo_finance::get_comapny_from_ticker};
+use crate::{net, news::Article, yahoo_finance::get_comapny_from_ticker};
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct BatchSentiment {
@@ -30,13 +28,13 @@ struct OllamaMessage {
     content: String,
 }
 
-pub fn analyze_sentiment_with_ollama(
+pub async fn analyze_sentiment_with_ollama(
     ticker: &str,
     articles: &[Article],
     model: &str,
 ) -> Result<BatchSentiment, String> {
 
-    let company_name = get_comapny_from_ticker(ticker);
+    let company_name = get_comapny_from_ticker(ticker).await;
 
     // Limit articles to 25
     let articles: Vec<_> = articles.iter().take(25).collect();
@@ -146,24 +144,21 @@ pub fn analyze_sentiment_with_ollama(
         }
     });
 
-    // HTTP client with increased timeout
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .connect_timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|e| format!("Failed to create HTTP client: {e}"))?;
+    let client = net::client()?;
 
     // Send request
     let response = client
-        .post("http://localhost:11434/api/chat")
+        .post(format!("{}/api/chat", net::ollama_base()))
         .json(&payload)
         .send()
+        .await
         .map_err(|e| format!("Failed to connect to Ollama: {e}"))?;
 
     let status = response.status();
 
     let body = response
         .text()
+        .await
         .map_err(|e| format!("Failed to read Ollama response: {e}"))?;
 
     if !status.is_success() {

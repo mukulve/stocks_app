@@ -1,9 +1,6 @@
-use jiff::{ToSpan, ZonedDateTime};
+use chrono::{Duration, Utc};
 use serde::{Deserialize, Serialize};
-use tokio::runtime::Runtime;
-use yfinance_rs::{Profile, Ticker, YfClient};
-
-use crate::yahoo_finance::get_comapny_from_ticker;
+use crate::{net, yahoo_finance::get_comapny_from_ticker};
 
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -115,37 +112,48 @@ const TRUSTED_DOMAINS: &str = concat!(
     "protocol.com"
 );
 
-pub fn get_news_for_ticker(ticker: &str, api_key: &str) -> Result<News, String> {
-    let company_name = get_comapny_from_ticker(ticker);
+pub async fn get_news_for_ticker(
+    ticker: &str,
+    api_key: &str,
+) -> Result<News, String> {
+    // Resolve ticker to company name
+    let company_name = get_comapny_from_ticker(ticker).await;
 
-    let today = ZonedDateTime::now().date();
-    let fivetenn_days_ago = today - 15.days();
+    let today = Utc::now().date_naive();
+    let fifteen_days_ago = today - Duration::days(15);
 
-    // NewsAPI requires a User-Agent header, which reqwest::blocking::get omits
-    let client = reqwest::blocking::Client::builder()
-        .user_agent("stocks-egui-app/0.1")
-        .build()
-        .map_err(|e| e.to_string())?;
+    // Store date strings so their references remain valid
+    let from = fifteen_days_ago.to_string();
+    let to = today.to_string();
 
-    let resp = client
-        .get("https://newsapi.org/v2/everything")
+    let client = net::client()?;
+
+    let response = client
+        .get(format!("{}/v2/everything", net::news_base()))
         .query(&[
             ("q", company_name.trim()),
             ("domains", TRUSTED_DOMAINS),
-            ("from", &fivetenn_days_ago.to_string()),
-            ("to", &today.to_string()),
+            ("from", from.as_str()),
+            ("to", to.as_str()),
             ("apiKey", api_key.trim()),
             ("language", "en"),
         ])
         .send()
+        .await
         .map_err(|e| e.to_string())?;
 
-    // Print the exact JSON error from NewsAPI if the status isn't 200 OK
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let body = resp.text().unwrap_or_default();
-        return Err(format!("NewsAPI Error ({status}): {body}"));
+    // Return NewsAPI's actual error response
+    if !response.status().is_success() {
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+
+        return Err(format!(
+            "NewsAPI Error ({status}): {body}"
+        ));
     }
 
-    resp.json::<News>().map_err(|e| e.to_string())
+    response
+        .json::<News>()
+        .await
+        .map_err(|e| e.to_string())
 }

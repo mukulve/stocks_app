@@ -6,9 +6,11 @@ use crate::{
         sentiment_gauge,
     },
     news::{News, get_news_for_ticker},
-    news_sentiment::{BatchSentiment, analyze_sentiment_with_ollama},
     yahoo_finance::{HistoryPreset, Stock_Info, get_stock_data},
 };
+
+use crate::news_sentiment::{BatchSentiment, analyze_sentiment_with_ollama};
+
 use egui_charts::{
     ChartType,
     config::{ChartOptions, CrosshairMode},
@@ -72,6 +74,9 @@ pub struct TemplateApp {
 
     #[serde(skip)]
     chart_preset: ChartPreset,
+
+    #[serde(skip)]
+    error: Option<String>,
 }
 
 impl Default for TemplateApp {
@@ -95,8 +100,29 @@ impl Default for TemplateApp {
             sentiment_channel: None,
             sentiment: None,
             chart_preset: ChartPreset::default(),
+            error: None,
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn spawn_async_task<F>(future: F)
+where
+    F: std::future::Future<Output = ()> + 'static,
+{
+    wasm_bindgen_futures::spawn_local(future);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn spawn_async_task<F>(future: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Runtime::new().expect("Failed to create Tokio runtime");
+
+        runtime.block_on(future);
+    });
 }
 
 impl TemplateApp {
@@ -115,51 +141,57 @@ impl TemplateApp {
         }
     }
 
-    fn get_ticker_stock_data(&mut self) {
-        let ticker = self.ticker.clone();
-
+    fn get_ticker_stock_data(&mut self, ctx: &egui::Context) {
+        let ticker = self.ticker.trim().to_uppercase();
+        let preset = self.history_period;
+        let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
 
         self.stock_channel = Some(rx);
         self.is_loading_stock_info = true;
-        let preset = self.history_period;
+        self.error = None;
 
-        thread::spawn(move || {
-            let result = get_stock_data(&ticker, preset).map_err(|e| e.to_string());
-            let _ = tx.send(result);
+        spawn_async_task(async move {
+            let _ = tx.send(get_stock_data(&ticker, preset).await);
+            ctx.request_repaint(); // wake the UI when the reply arrives
         });
     }
 
-    fn get_news_sentiment(&mut self) {
+    fn get_news_sentiment(&mut self, ctx: &egui::Context) {
         let Some(news) = self.news.clone() else {
+            self.error = Some("Get news before asking for sentiment".to_owned());
             return;
         };
 
-        let ticker = self.ticker.clone();
-        let model = self.model.clone();
+        let ticker = self.ticker.trim().to_uppercase();
+        let model = self.model.trim().to_owned();
+        let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
+
         self.sentiment_channel = Some(rx);
         self.is_loading_sentiment_info = true;
+        self.error = None;
 
-        thread::spawn(move || {
-            let result = analyze_sentiment_with_ollama(&ticker, &news.articles, &model);
-
+        spawn_async_task(async move {
+            let result = analyze_sentiment_with_ollama(&ticker, &news.articles, &model).await;
             let _ = tx.send(result);
+            ctx.request_repaint();
         });
     }
 
-    fn get_ticker_news_and_sentiment(&mut self) {
-        let ticker = self.ticker.clone();
+    fn get_ticker_news(&mut self, ctx: &egui::Context) {
+        let ticker = self.ticker.trim().to_uppercase();
         let api_key = self.api_key.clone();
+        let ctx = ctx.clone();
         let (tx, rx) = mpsc::channel();
 
         self.news_channel = Some(rx);
         self.is_loading_news = true;
+        self.error = None;
 
-        thread::spawn(move || {
-            let result = get_news_for_ticker(&ticker, &api_key).map_err(|e| e.to_string());
-
-            let _ = tx.send(result);
+        spawn_async_task(async move {
+            let _ = tx.send(get_news_for_ticker(&ticker, &api_key).await);
+            ctx.request_repaint();
         });
     }
 }
@@ -203,7 +235,8 @@ impl eframe::App for TemplateApp {
                         self.news = Some(news);
                     }
                     Err(error) => {
-                        println!("Error fetching news: {}", error);
+                        log::error!("Error fetching news: {error}");
+                        self.error = Some(error);
                     }
                 }
 
@@ -251,7 +284,8 @@ impl eframe::App for TemplateApp {
                         }
                     }
                     Err(error) => {
-                        println!("Error fetching stock: {}", error);
+                        log::error!("Error fetching stock: {error}");
+                        self.error = Some(error);
                     }
                 }
 
@@ -268,7 +302,8 @@ impl eframe::App for TemplateApp {
                         self.sentiment = Some(sentiment.clone());
                     }
                     Err(error) => {
-                        println!("Error fetching sentiment: {}", error);
+                        log::error!("Error fetching sentiment: {error}");
+                        self.error = Some(error);
                     }
                 }
 
@@ -293,15 +328,26 @@ impl eframe::App for TemplateApp {
             });
 
             if ui.button("get news").clicked() {
-                self.get_ticker_news_and_sentiment();
+                self.get_ticker_news(ui.ctx());
             }
 
             if ui.button("get data").clicked() {
-                self.get_ticker_stock_data();
+                self.get_ticker_stock_data(ui.ctx());
             }
 
             if ui.button("get news sentiment").clicked() {
-                self.get_news_sentiment();
+                self.get_news_sentiment(ui.ctx());
+            }
+
+            // Shown here so loading and errors are visible before any data exists.
+            if self.is_loading_stock_info
+                || self.is_loading_news
+                || self.is_loading_sentiment_info
+            {
+                ui.spinner();
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
             }
 
             let mut clicked_ticker = None;
@@ -316,7 +362,7 @@ impl eframe::App for TemplateApp {
 
             if let Some(new_ticker) = clicked_ticker {
                 self.ticker = new_ticker;
-                self.get_ticker_stock_data();
+                self.get_ticker_stock_data(ui.ctx());
             }
         });
 
@@ -340,7 +386,7 @@ impl eframe::App for TemplateApp {
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
-                                            egui::RichText::new(format!("${}", stock.price))
+                                            egui::RichText::new(format!("${:.2}", stock.price))
                                                 .size(18.0)
                                                 .strong(),
                                         );
@@ -365,7 +411,7 @@ impl eframe::App for TemplateApp {
                         for option in options {
                             if ui.button(option.label()).clicked() {
                                 self.history_period = option;
-                                self.get_ticker_stock_data();
+                                self.get_ticker_stock_data(ui.ctx());
                             }
                         }
                     });
@@ -400,7 +446,6 @@ impl eframe::App for TemplateApp {
                         if chart_type_changed {
                             chart.set_chart_type(self.chart_preset.chart_type());
                         }
-
                     }
 
                     if let Some(sentiment) = &self.sentiment {
