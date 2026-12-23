@@ -1,30 +1,46 @@
-<!DOCTYPE html>
+<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <base data-trunk-public-url />
+
     <title>Stocks</title>
 
     <link data-trunk rel="scss" href="index.scss" />
     <link data-trunk rel="rust" />
 
     <style>
-      html, body {
+      html,
+      body {
         margin: 0;
         padding: 0;
         width: 100%;
         height: 100%;
         overflow: hidden;
+        background: #121212;
       }
+
       canvas {
         display: block;
         width: 100%;
         height: 100%;
       }
+
+      #loading_text {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: white;
+        font-family: sans-serif;
+      }
     </style>
   </head>
+
   <body>
     <canvas id="the_canvas_id"></canvas>
-    <p id="loading_text">Loading…</p>
+    <p id="loading_text">Loading Stocks...</p>
   </body>
 </html>
